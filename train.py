@@ -1,4 +1,4 @@
-TRAIN_VERSION = 5
+TRAIN_VERSION = 6
 print("train version", TRAIN_VERSION, "loaded")
 
 import os
@@ -25,6 +25,22 @@ LORA = dict(r=16, lora_alpha=32, lora_dropout=0.05,
 TRAIN_ARGS = dict(per_device_train_batch_size=2, gradient_accumulation_steps=8,
                   num_train_epochs=1, learning_rate=2e-4, lr_scheduler_type="cosine",
                   warmup_ratio=0.03, eval_steps=100, save_steps=100)
+
+
+RESULTS_REPO = f"{HF_USER}/qwen3-1.7b-hindi-ner-lora"
+
+
+def upload_results(paths):
+    """Copy result files to the model repo (folder results/) so they survive a lost Kaggle session."""
+    from huggingface_hub import HfApi
+    api = HfApi(token=get_token())
+    for p in paths:
+        try:
+            api.upload_file(path_or_fileobj=p, path_in_repo=f"results/{os.path.basename(p)}",
+                            repo_id=RESULTS_REPO)
+            print("saved to Hugging Face:", p)
+        except Exception as e:
+            print("could not upload", p, e)
 
 
 def get_token():
@@ -201,6 +217,7 @@ def run(variant, train_file, model_repo_name):
     with open(f"run_info_{variant}.json", "w", encoding="utf-8") as f:
         json.dump(info, f, ensure_ascii=False, indent=2)
 
+    upload_results([f"predictions_{variant}.jsonl", f"raw_{variant}.jsonl", f"run_info_{variant}.json"])
     del model, trainer
     gc.collect(); torch.cuda.empty_cache()
     return results

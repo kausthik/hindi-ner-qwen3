@@ -1,6 +1,9 @@
+BASELINE_VERSION = 2
+print("baseline version", BASELINE_VERSION, "loaded")
+
 import json
 
-INSTRUCTION = (
+BASELINE_INSTRUCTION = (
     "Extract named entities from the Hindi sentence. "
     "Entity types: PER (person), ORG (organisation), LOC (location). "
     "Write each entity exactly as it appears in the sentence. "
@@ -21,7 +24,7 @@ FEW_SHOT = [
 
 
 def build_messages(sentence):
-    messages = [{"role": "system", "content": INSTRUCTION}]
+    messages = [{"role": "system", "content": BASELINE_INSTRUCTION}]
     for example_sentence, example_answer in FEW_SHOT:
         messages.append({"role": "user", "content": example_sentence})
         messages.append({"role": "assistant",
@@ -41,19 +44,21 @@ import time
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-MODEL_ID = "Qwen/Qwen3-1.7B"
-BATCH_SIZE = 32
-MAX_NEW_TOKENS = 256
+BASELINE_MODEL_ID = "Qwen/Qwen3-1.7B"
+BASELINE_BATCH_SIZE = 32
+BASELINE_MAX_NEW_TOKENS = 256
 
 
 def run_baseline():
-    test, golds = load_test_gold()
+    tokens, tags = load_test_with_pandas()
+    test = [{"tokens": t} for t in tokens]
+    golds = [bio_to_entities(t, g) for t, g in zip(tokens, tags)]
     test_sentences = [" ".join(row["tokens"]) for row in test]
     check_examples_not_in_test(test_sentences)
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(BASELINE_MODEL_ID)
     tokenizer.padding_side = "left"
-    model = AutoModelForCausalLM.from_pretrained(MODEL_ID, dtype=torch.float16, device_map="cuda")
+    model = AutoModelForCausalLM.from_pretrained(BASELINE_MODEL_ID, dtype=torch.float16, device_map="cuda")
     model.eval()
     gpu = torch.cuda.get_device_name(0)
     print("GPU:", gpu)
@@ -65,14 +70,14 @@ def run_baseline():
     outputs, hit_limit = [], 0
     torch.cuda.synchronize()
     start = time.time()
-    for b in range(0, len(prompts), BATCH_SIZE):
-        group = tokenizer(prompts[b:b + BATCH_SIZE], return_tensors="pt", padding=True).to("cuda")
+    for b in range(0, len(prompts), BASELINE_BATCH_SIZE):
+        group = tokenizer(prompts[b:b + BASELINE_BATCH_SIZE], return_tensors="pt", padding=True).to("cuda")
         with torch.no_grad():
-            generated = model.generate(**group, max_new_tokens=MAX_NEW_TOKENS, do_sample=False,
+            generated = model.generate(**group, max_new_tokens=BASELINE_MAX_NEW_TOKENS, do_sample=False,
                                        pad_token_id=tokenizer.pad_token_id)
         new_tokens = generated[:, group["input_ids"].shape[1]:]
         for row in new_tokens:
-            if (row != tokenizer.pad_token_id).sum().item() >= MAX_NEW_TOKENS:
+            if (row != tokenizer.pad_token_id).sum().item() >= BASELINE_MAX_NEW_TOKENS:
                 hit_limit += 1
         outputs.extend(tokenizer.batch_decode(new_tokens, skip_special_tokens=True))
         print(f"{len(outputs)}/{len(prompts)}")
@@ -84,10 +89,10 @@ def run_baseline():
             f.write(json.dumps({"idx": i, "raw": raw}, ensure_ascii=False) + "\n")
 
     with open("baseline_run_info.json", "w", encoding="utf-8") as f:
-        json.dump({"model": MODEL_ID, "gpu": gpu, "batch_size": BATCH_SIZE,
-                   "max_new_tokens": MAX_NEW_TOKENS, "greedy": True, "dtype": "float16",
+        json.dump({"model": BASELINE_MODEL_ID, "gpu": gpu, "batch_size": BASELINE_BATCH_SIZE,
+                   "max_new_tokens": BASELINE_MAX_NEW_TOKENS, "greedy": True, "dtype": "float16",
                    "inference_seconds": seconds, "answers_hit_limit": hit_limit,
-                   "instruction": INSTRUCTION, "few_shot": FEW_SHOT},
+                   "instruction": BASELINE_INSTRUCTION, "few_shot": FEW_SHOT},
                   f, ensure_ascii=False, indent=2)
 
     print(f"Done in {seconds:.0f} s. Answers that hit the length limit: {hit_limit}")
@@ -95,4 +100,5 @@ def run_baseline():
     print_table(results)
     with open("baseline_scores.json", "w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=2)
+    upload_results(["baseline_raw.jsonl", "baseline_run_info.json", "baseline_scores.json"])
     return outputs
